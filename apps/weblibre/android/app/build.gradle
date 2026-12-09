@@ -81,6 +81,23 @@ android {
             // the env-provided release key.
             signingConfig = signingConfigs.debug
         }
+        // Split apps (Qasim, 9 Dec 2026): one platform per app,
+        // 10 profiles each, no TempMail36. Built with
+        // --dart-define=APP_VARIANT=tiktok|facebook (see app_variant.dart).
+        // Signed with the committed debug keystore like alpha, so CI
+        // builds install without the release-key secrets.
+        tiktok {
+            dimension "track"
+            applicationIdSuffix ".tiktok"
+            manifestPlaceholders = [appName: "Social Clone TikTok", enableImpeller: "false"]
+            signingConfig = signingConfigs.debug
+        }
+        facebook {
+            dimension "track"
+            applicationIdSuffix ".facebook"
+            manifestPlaceholders = [appName: "Social Clone Facebook", enableImpeller: "false"]
+            signingConfig = signingConfigs.debug
+        }
         alphaImpeller {
             dimension "track"
             applicationIdSuffix ".alpha"
@@ -91,6 +108,23 @@ android {
 
     sourceSets {
         // The Impeller comparison build shares the alpha launcher branding.
+        // Split apps (Qasim, 9 Dec 2026): one platform per app,
+        // 10 profiles each, no TempMail36. Built with
+        // --dart-define=APP_VARIANT=tiktok|facebook (see app_variant.dart).
+        // Signed with the committed debug keystore like alpha, so CI
+        // builds install without the release-key secrets.
+        tiktok {
+            dimension "track"
+            applicationIdSuffix ".tiktok"
+            manifestPlaceholders = [appName: "Social Clone TikTok", enableImpeller: "false"]
+            signingConfig = signingConfigs.debug
+        }
+        facebook {
+            dimension "track"
+            applicationIdSuffix ".facebook"
+            manifestPlaceholders = [appName: "Social Clone Facebook", enableImpeller: "false"]
+            signingConfig = signingConfigs.debug
+        }
         alphaImpeller {
             res.srcDirs += 'src/alpha/res'
         }

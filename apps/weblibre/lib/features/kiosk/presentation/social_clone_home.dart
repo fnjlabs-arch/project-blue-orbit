@@ -10,7 +10,6 @@
 
 import 'package:collection/collection.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_svg/flutter_svg.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../../core/filesystem.dart';
@@ -24,6 +23,7 @@ import '../../license/domain/license_repository.dart';
 import '../../user/domain/presentation/utils/profile_switch_handler.dart';
 import '../../user/domain/repositories/profile.dart';
 import '../domain/allowlist.dart';
+import '../domain/app_variant.dart';
 import '../domain/kiosk_home_level.dart';
 import 'brand_icons.dart';
 
@@ -80,7 +80,7 @@ class _ProfilesList extends HookConsumerWidget {
           title: const Text('Profile limit reached'),
           content: Text(
             'Your plan allows up to ${e.maxProfiles} profiles. '
-            'To add more, upgrade to a plan with more profiles.',
+            'This app supports up to 10 profiles.',
           ),
           actions: [
             TextButton(
@@ -219,7 +219,7 @@ class _ProfilesList extends HookConsumerWidget {
                   Image.asset('assets/icon/icon.png', width: 72, height: 72),
                   const SizedBox(height: 12),
                   Text(
-                    'Social Clone',
+                    appVariant.displayName,
                     style: theme.textTheme.headlineMedium?.copyWith(
                       fontWeight: FontWeight.bold,
                     ),
@@ -409,8 +409,8 @@ class _ProfileCard extends StatelessWidget {
   }
 }
 
-/// Level 2: one profile's home — its name, the two big app buttons,
-/// and a smaller TempMail36 button below them.
+/// Level 2: one profile's home — its name and the platform button
+/// for this split app (TikTok-only or Facebook-only).
 class _ProfileHome extends HookConsumerWidget {
   const _ProfileHome();
 
@@ -505,7 +505,8 @@ class _ProfileHome extends HookConsumerWidget {
               ),
             ),
             const SizedBox(height: 36),
-            _AppButton(
+            if (appVariant.showsTikTok)
+              _AppButton(
               label: 'TikTok',
               // TikTok brand-ish: near-black with cyan accent
               background: const Color(0xFF111111),
@@ -519,8 +520,10 @@ class _ProfileHome extends HookConsumerWidget {
                     host == 'tiktok.com' || host.endsWith('.tiktok.com'),
               ),
             ),
-            const SizedBox(height: 16),
-            _AppButton(
+            if (appVariant.showsTikTok && appVariant.showsFacebook)
+              const SizedBox(height: 16),
+            if (appVariant.showsFacebook)
+              _AppButton(
               label: 'Facebook',
               background: facebookBrandColor,
               foreground: Colors.white,
@@ -531,54 +534,6 @@ class _ProfileHome extends HookConsumerWidget {
                 homeUrl: facebookHomeUrl,
                 siteMatches: (host) =>
                     host == 'facebook.com' || host.endsWith('.facebook.com'),
-              ),
-            ),
-            const SizedBox(height: 20),
-            // Third, smaller button — deliberately NOT one of the two big
-            // app buttons above. Opens TempMail36 as a new tab inside
-            // this same profile via the same _open() pattern: Back
-            // returns to this profile home (tab kept), re-tapping
-            // resumes the same tab (duplicates closed). Each profile
-            // gets its own TempMail tab/inbox because tabs belong to
-            // the active profile's session (profile switch restarts).
-            Center(
-              child: SizedBox(
-                height: 48,
-                width: 220,
-                child: FilledButton(
-                  style: FilledButton.styleFrom(
-                    backgroundColor: const Color(0xFF1E88E5),
-                    foregroundColor: Colors.white,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                  ),
-                  onPressed: () => _open(
-                    ref,
-                    homeUrl: tempMailHomeUrl,
-                    siteMatches: (host) =>
-                        host == 'tempmail36.app' ||
-                        host.endsWith('.tempmail36.app'),
-                  ),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      SvgPicture.asset(
-                        'assets/icon/tempmail36_logo.svg',
-                        width: 28,
-                        height: 28,
-                      ),
-                      const SizedBox(width: 8),
-                      Text(
-                        'TempMail36',
-                        style: TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
               ),
             ),
             const SizedBox(height: 36),

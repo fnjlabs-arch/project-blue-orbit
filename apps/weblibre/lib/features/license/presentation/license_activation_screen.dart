@@ -142,7 +142,7 @@ class LicenseActivationScreen extends HookConsumerWidget {
                   ],
                   decoration: InputDecoration(
                     labelText: 'License code',
-                    hintText: 'SC5-… or SC10-…',
+                    hintText: 'SC10-…',
                     border: const OutlineInputBorder(),
                     errorText: errorText,
                     counterText: '',

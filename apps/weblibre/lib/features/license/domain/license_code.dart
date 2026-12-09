@@ -10,17 +10,15 @@
 
 /// License tiers for Social Clone.
 ///
+/// Single plan (Qasim, 9 Dec 2026): 10 profiles, $2/month.
 /// Code format (mixed letters/digits/symbols):
-/// - 5-profile plan:  `SC5-`  + 22 random chars + 4 checksum chars = 30 total
 /// - 10-profile plan: `SC10-` + 31 random chars + 4 checksum chars = 40 total
-///
-/// The longer SC10 code is the premium tier's distinguishing trait. The
+/// The old 5-profile SC5 plan was dropped everywhere. The
 /// 4-char checksum is a base36 encoding of a weighted sum over the body
 /// (prefix + random part), so trivially forged codes are rejected offline.
 /// Dashboard-issued codes always carry a valid checksum; the dashboard API
 /// can additionally verify issuance server-side (see [LicenseRepository]).
 enum LicenseTier {
-  five(5, 'SC5-', 30),
   ten(10, 'SC10-', 40);
 
   final int maxProfiles;
@@ -46,8 +44,7 @@ enum LicenseTier {
 
 /// Validates a license code offline and returns its tier,
 /// or null when the code is malformed. A code only ever validates
-/// against its own tier's length (an SC5 code is 30 chars, an SC10
-/// code is 40 — they are not interchangeable).
+/// against the SC10 length (40 chars).
 LicenseTier? validateLicenseCode(String rawCode) {
   final code = rawCode.trim();
 

@@ -1,0 +1,149 @@
+# Social Clone split apps (Qasim, 9 Dec 2026): TikTok-only + Facebook-only,
+# 10 profiles each, no TempMail36, single SC10 $2/month plan.
+# Run manually from Actions tab. Publishes both APKs to 'split-apps' release.
+
+name: Build Split APKs
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Free Disk Space
+        uses: jlumbroso/free-disk-space@main
+        with:
+          tool-cache: false
+          android: false
+          dotnet: true
+          haskell: true
+          large-packages: false
+          docker-images: false
+          swap-storage: false
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.x'
+
+      - name: Install Android NDK
+        run: |
+          set -euo pipefail
+          ANDROID_NDK_VERSION="$(
+            sed -n 's/^weblibre\.ndkVersion[[:space:]]*=[[:space:]]*//p' \
+              apps/weblibre/android/gradle.properties
+          )"
+          if [[ -z "$ANDROID_NDK_VERSION" ]]; then
+            echo "Missing weblibre.ndkVersion in apps/weblibre/android/gradle.properties" >&2
+            exit 1
+          fi
+          set +e
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$ANDROID_NDK_VERSION"
+          sdkmanager_status=${PIPESTATUS[1]}
+          set -e
+          if [[ $sdkmanager_status -ne 0 ]]; then
+            exit "$sdkmanager_status"
+          fi
+          test -f "$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION/source.properties"
+          {
+            echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION"
+            echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION"
+            echo "NDK_HOME=$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION"
+          } >> "$GITHUB_ENV"
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.47.5
+          cache: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Cache Go build dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+            ~/go/bin/gomobile
+            ~/go/bin/gobind
+          key: ${{ runner.os }}-go-runtime-${{ hashFiles('native/go_mobile_runtime/pins.env') }}
+          restore-keys: |
+            ${{ runner.os }}-go-runtime-
+
+      - name: Setup workspace dependencies
+        run: |
+          dart pub global activate melos 7.8.1
+          melos bootstrap
+
+      - name: Merge localizations
+        run: python3 scripts/merge_l10n_arb.py
+
+      - name: Update external assets
+        run: melos run update-assets --no-select
+
+      - name: Build components
+        run: melos run build-components --no-select
+
+      - name: Checkout native runtime sources
+        run: |
+          set -euo pipefail
+          source native/go_mobile_runtime/pins.env
+
+          git clone https://github.com/SagerNet/sing-box.git "$RUNNER_TEMP/sing-box"
+          git -C "$RUNNER_TEMP/sing-box" checkout "$SING_BOX_TAG"
+          test "$(git -C "$RUNNER_TEMP/sing-box" rev-parse HEAD)" = "$SING_BOX_COMMIT"
+
+          git clone https://github.com/tladesignz/IPtProxy.git "$RUNNER_TEMP/IPtProxy"
+          git -C "$RUNNER_TEMP/IPtProxy" checkout "$IPTPROXY_TAG"
+          test "$(git -C "$RUNNER_TEMP/IPtProxy" rev-parse HEAD)" = "$IPTPROXY_COMMIT"
+          git -C "$RUNNER_TEMP/IPtProxy" submodule update --init dnstt
+
+      - name: Build native gomobile runtime
+        env:
+          SING_BOX_SOURCE: ${{ runner.temp }}/sing-box
+          IPTPROXY_SOURCE: ${{ runner.temp }}/IPtProxy
+        run: melos run build-go-runtime --no-select
+
+      - name: Build TikTok-only APK
+        working-directory: apps/weblibre
+        env:
+          KEY_PATH: ${{ github.workspace }}/apps/weblibre/android/app/debug.keystore
+          KEY_ALIAS: androiddebugkey
+          KEY_PASSWORD: android
+        run: flutter build apk --release --flavor tiktok --dart-define=APP_VARIANT=tiktok --target-platform android-arm,android-arm64,android-x64 --no-tree-shake-icons
+
+      - name: Build Facebook-only APK
+        working-directory: apps/weblibre
+        env:
+          KEY_PATH: ${{ github.workspace }}/apps/weblibre/android/app/debug.keystore
+          KEY_ALIAS: androiddebugkey
+          KEY_PASSWORD: android
+        run: flutter build apk --release --flavor facebook --dart-define=APP_VARIANT=facebook --target-platform android-arm,android-arm64,android-x64 --no-tree-shake-icons
+
+      - name: Publish split-apps release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cp "$(ls apps/weblibre/build/app/outputs/apk/tiktok/release/*.apk | head -1)" social-clone-tiktok.apk
+          cp "$(ls apps/weblibre/build/app/outputs/apk/facebook/release/*.apk | head -1)" social-clone-facebook.apk
+          ls -lh social-clone-*.apk
+          if gh release view split-apps >/dev/null 2>&1; then
+            gh release upload split-apps social-clone-tiktok.apk social-clone-facebook.apk --clobber
+          else
+            gh release create split-apps social-clone-tiktok.apk social-clone-facebook.apk \
+              --title "Social Clone Split Apps - TikTok and Facebook (10 profiles each)" \
+              --notes "Two separate apps: Social Clone TikTok (10 TikTok profiles) and Social Clone Facebook (10 Facebook profiles). No TempMail36. Single plan: 10 profiles, $2/month, SC10 license code."
+          fi

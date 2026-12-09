@@ -10,13 +10,14 @@
 
 import 'package:flutter/material.dart';
 
+import '../../kiosk/domain/app_variant.dart';
 import '../../kiosk/presentation/brand_icons.dart';
 
-/// One plan "flash" screen in the pre-activation funnel: the 5-profile
-/// plan first, then the 10-profile plan, then activation.
+/// The single plan screen in the pre-activation funnel:
+/// 10 profiles, $2/month (Qasim, 9 Dec 2026).
 ///
-/// Each plan is visualized as one Facebook badge + one TikTok badge per
-/// profile — 5 profiles means 5 Facebook accounts and 5 TikTok accounts.
+/// Badges show this split app's platform only — 10 profiles means
+/// 10 accounts of that platform.
 class PlanScreen extends StatelessWidget {
   /// Number of profiles in this plan (also the badge count per brand).
   final int profiles;
@@ -108,6 +109,7 @@ class PlanScreen extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 24),
+              if (appVariant.showsFacebook) ...[
               _BadgeRow(count: profiles, facebook: true),
               const SizedBox(height: 4),
               Text(
@@ -116,7 +118,10 @@ class PlanScreen extends StatelessWidget {
                   color: theme.colorScheme.onSurfaceVariant,
                 ),
               ),
-              const SizedBox(height: 14),
+              ],
+              if (appVariant.showsFacebook && appVariant.showsTikTok)
+                const SizedBox(height: 14),
+              if (appVariant.showsTikTok) ...[
               _BadgeRow(count: profiles, facebook: false),
               const SizedBox(height: 4),
               Text(
@@ -125,11 +130,16 @@ class PlanScreen extends StatelessWidget {
                   color: theme.colorScheme.onSurfaceVariant,
                 ),
               ),
+              ],
               const SizedBox(height: 28),
               _DetailRow(text: '$profiles fully separate profiles'),
               const SizedBox(height: 10),
-              const _DetailRow(
-                text: 'TikTok and Facebook ready in every profile',
+              _DetailRow(
+                text: appVariant == AppVariant.tiktok
+                    ? '10 TikTok accounts, one per profile'
+                    : appVariant == AppVariant.facebook
+                        ? '10 Facebook accounts, one per profile'
+                        : 'TikTok and Facebook ready in every profile',
               ),
               const SizedBox(height: 10),
               const _DetailRow(

@@ -8,12 +8,13 @@
  * License, or (at your option) any later version.
  */
 
+import 'app_variant.dart';
+
 /// Kiosk allowlist: the only hosts Social Clone may navigate to.
 ///
 /// Besides the apps themselves, the CDNs and auth helpers they need are
 /// included. Everything else is blocked by [AllowlistGuard].
-const _allowedHostSuffixes = <String>[
-  // TikTok
+const _tiktokHostSuffixes = <String>[
   'tiktok.com',
   'tiktokv.com',
   'tiktokcdn.com',
@@ -21,24 +22,26 @@ const _allowedHostSuffixes = <String>[
   'tiktokcdn-eu.com',
   'ibyteimg.com',
   'ibytedtos.com',
-  // Facebook
+];
+
+const _facebookHostSuffixes = <String>[
   'facebook.com',
   'fbcdn.net',
   'fbsbx.com',
   'fb.com',
   'facebook.net',
-  // TempMail36 (in-app tab; ?app_source=socialclone gives 24h addresses)
-  'tempmail36.app',
+];
+
+/// Split builds allow only their own platform (TempMail36 was removed
+/// from both split apps, Qasim 9 Dec 2026).
+const _allowedHostSuffixes = <String>[
+  if (appVariant != AppVariant.facebook) ..._tiktokHostSuffixes,
+  if (appVariant != AppVariant.tiktok) ..._facebookHostSuffixes,
 ];
 
 /// Home destinations offered on the Social Clone home screen.
 const tiktokHomeUrl = 'https://www.tiktok.com/';
 const facebookHomeUrl = 'https://www.facebook.com/';
-
-/// TempMail36 home, opened inside Social Clone. The app_source param is
-/// what earns the 24h tier (86400s) from the TempMail36 Worker; without
-/// it, addresses created on the site get the 1h tier instead.
-const tempMailHomeUrl = 'https://tempmail36.app/?app_source=socialclone';
 
 /// Returns true when [url] may load inside Social Clone.
 ///

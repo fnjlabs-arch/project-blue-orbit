@@ -60,7 +60,7 @@ class LicenseState {
   factory LicenseState.fromJson(Map<String, dynamic> json) {
     final tier = LicenseTier.values.firstWhere(
       (t) => t.name == json['tier'],
-      orElse: () => LicenseTier.five,
+      orElse: () => LicenseTier.ten,
     );
     return LicenseState(
       tier: tier,
@@ -313,8 +313,8 @@ class LicenseRepository extends AsyncNotifier<LicenseState?> {
   /// contract in `dashboard/src/index.js` field for field:
   /// request `{ "code": ..., "device_id": ... }`;
   /// success `{ "ok": true, "status": "activated" |
-  /// "already_active_on_this_device", "tier": "SC5" | "SC10",
-  /// "max_profiles": 5 | 10 }`;
+  /// "already_active_on_this_device", "tier": "SC10",
+  /// "max_profiles": 10 }`;
   /// 409 `{ "ok": false, "error": "already_in_use", "message": ... }`;
   /// 404 `{ "ok": false, "error": "invalid_code", ... }`.
   ///
@@ -380,8 +380,7 @@ class LicenseRepository extends AsyncNotifier<LicenseState?> {
     // never persisted.
     final serverTier = body['tier'] as String?;
     final serverMaxProfiles = body['max_profiles'];
-    final expectedTier =
-        tier == LicenseTier.five ? 'SC5' : 'SC10';
+    const expectedTier = 'SC10';
     if (serverTier != expectedTier ||
         serverMaxProfiles != tier.maxProfiles) {
       return null;
