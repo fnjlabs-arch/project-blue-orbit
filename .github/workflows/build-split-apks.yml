@@ -145,5 +145,5 @@ jobs:
           else
             gh release create split-apps social-clone-tiktok.apk social-clone-facebook.apk \
               --title "Social Clone Split Apps - TikTok and Facebook (10 profiles each)" \
-              --notes "Two separate apps: Social Clone TikTok (10 TikTok profiles) and Social Clone Facebook (10 Facebook profiles). No TempMail36. Single plan: 10 profiles, $2/month, SC10 license code."
+              --notes "Two separate apps: Social Clone TikTok (10 TikTok profiles) and Social Clone Facebook (10 Facebook profiles). No TempMail36. Single plan: 10 profiles, USD 2/month, SC10 license code."
           fi
