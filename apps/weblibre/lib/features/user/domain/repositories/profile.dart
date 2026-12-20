@@ -29,6 +29,7 @@ import 'package:weblibre/core/startup/profile_discovery.dart';
 import 'package:weblibre/core/startup/startup_config_store.dart';
 import 'package:weblibre/core/uuid.dart' as ids;
 import 'package:weblibre/domain/entities/profile.dart';
+import 'package:weblibre/features/license/domain/license_code.dart';
 import 'package:weblibre/features/license/domain/license_repository.dart';
 import 'package:weblibre/features/user/data/models/auth_settings.dart';
 import 'package:weblibre/features/web_push/domain/providers.dart';
@@ -101,11 +102,12 @@ class ProfileRepository extends _$ProfileRepository {
     required String name,
     AuthSettings? authSettings,
   }) async {
-    // Social Clone licensing: cap profiles at the licensed tier maximum.
-    // The license gate already blocks unlicensed use of the app; this is the
-    // second line of defense at the exact point of creation.
+    // Social Clone is completely FREE (20 Dec 2026): no license needed.
+    // The free cap is 10 profiles per app; without a license the default
+    // is the tier maximum, so everyone gets all 10.
     final maxProfiles =
-        ref.read(licenseRepositoryProvider).value?.tier.maxProfiles ?? 0;
+        ref.read(licenseRepositoryProvider).value?.tier.maxProfiles ??
+        LicenseTier.ten.maxProfiles;
     final existing = await future;
     if (existing.length >= maxProfiles) {
       throw ProfileLimitReachedException(maxProfiles);

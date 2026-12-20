@@ -19,6 +19,7 @@ import '../../geckoview/domain/providers/tab_session.dart';
 import '../../geckoview/domain/providers/tab_state.dart';
 import '../../geckoview/domain/repositories/tab.dart';
 import '../../geckoview/features/tabs/data/entities/tab_mode.dart';
+import '../../license/domain/license_code.dart';
 import '../../license/domain/license_repository.dart';
 import '../../user/domain/presentation/utils/profile_switch_handler.dart';
 import '../../user/domain/repositories/profile.dart';
@@ -79,8 +80,7 @@ class _ProfilesList extends HookConsumerWidget {
         builder: (context) => AlertDialog(
           title: const Text('Profile limit reached'),
           content: Text(
-            'Your plan allows up to ${e.maxProfiles} profiles. '
-            'This app supports up to 10 profiles.',
+            'This free app supports up to ${e.maxProfiles} profiles.',
           ),
           actions: [
             TextButton(
@@ -166,45 +166,14 @@ class _ProfilesList extends HookConsumerWidget {
     }
   }
 
-  /// Sign out of the current license so another code can be activated.
-  /// Profiles are NOT deleted and the app is NOT uninstalled: the gate
-  /// returns to activation, and the old code can be re-entered later
-  /// on this same device.
-  Future<void> _signOutLicense(BuildContext context, WidgetRef ref) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Switch license?'),
-        content: const Text(
-          'You will return to license activation, where you can enter '
-          'another code. Your profiles will NOT be deleted, and you can '
-          'switch back by re-entering your previous code on this device.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('Switch license'),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true || !context.mounted) return;
-    await ref.read(licenseRepositoryProvider.notifier).signOut();
-  }
-
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
     final profiles = ref.watch(profileRepositoryProvider);
-    final maxProfiles = ref
-        .watch(licenseRepositoryProvider)
-        .value
-        ?.tier
-        .maxProfiles;
+    // Free cap: 10 profiles for everyone, no license needed.
+    final maxProfiles =
+        ref.watch(licenseRepositoryProvider).value?.tier.maxProfiles ??
+        LicenseTier.ten.maxProfiles;
     final activeProfile = filesystem.selectedProfile;
 
     return Scaffold(
@@ -231,8 +200,7 @@ class _ProfilesList extends HookConsumerWidget {
                       color: theme.colorScheme.onSurfaceVariant,
                     ),
                   ),
-                  if (maxProfiles != null)
-                    profiles.maybeWhen(
+                  profiles.maybeWhen(
                       data: (list) => Padding(
                         padding: const EdgeInsets.only(top: 4),
                         child: Text(
@@ -282,12 +250,6 @@ class _ProfilesList extends HookConsumerWidget {
                           ),
                         ),
                       ),
-                    ),
-                    const SizedBox(height: 8),
-                    TextButton.icon(
-                      onPressed: () => _signOutLicense(context, ref),
-                      icon: const Icon(Icons.logout, size: 20),
-                      label: const Text('Switch license'),
                     ),
                   ],
                 ),

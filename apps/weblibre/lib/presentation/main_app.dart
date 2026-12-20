@@ -126,8 +126,9 @@ class MainApp extends HookConsumerWidget {
           supportedLocales: AppLocalizations.supportedLocales,
           routerConfig: router.value,
           builder: (context, child) {
-            // LicenseGate hides the whole app until a license code is
-            // activated on this device (Social Clone licensing).
+            // Social Clone is completely FREE (20 Dec 2026):
+            // LicenseGate is a pass-through (10 free profiles each,
+            // no code).
             // AllowlistGuard closes tabs that leave TikTok/Facebook.
             return LicenseGate(
               child: AllowlistGuard(

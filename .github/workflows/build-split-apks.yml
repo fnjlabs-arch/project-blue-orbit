@@ -1,5 +1,5 @@
 # Social Clone split apps (Qasim, 9 Dec 2026): TikTok-only + Facebook-only,
-# 10 profiles each, no TempMail36, single SC10 $2/month plan.
+# 10 profiles each, no TempMail36, completely FREE (20 Dec 2026), arm64.
 # Run manually from Actions tab. Publishes both APKs to 'split-apps' release.
 
 name: Build Split APKs
@@ -122,7 +122,7 @@ jobs:
           KEY_PATH: ${{ github.workspace }}/apps/weblibre/android/app/debug.keystore
           KEY_ALIAS: androiddebugkey
           KEY_PASSWORD: android
-        run: flutter build apk --release --flavor tiktok --dart-define=APP_VARIANT=tiktok --target-platform android-arm,android-arm64,android-x64 --no-tree-shake-icons
+        run: flutter build apk --release --flavor tiktok --dart-define=APP_VARIANT=tiktok --target-platform android-arm64 --no-tree-shake-icons
 
       - name: Build Facebook-only APK
         working-directory: apps/weblibre
@@ -130,7 +130,7 @@ jobs:
           KEY_PATH: ${{ github.workspace }}/apps/weblibre/android/app/debug.keystore
           KEY_ALIAS: androiddebugkey
           KEY_PASSWORD: android
-        run: flutter build apk --release --flavor facebook --dart-define=APP_VARIANT=facebook --target-platform android-arm,android-arm64,android-x64 --no-tree-shake-icons
+        run: flutter build apk --release --flavor facebook --dart-define=APP_VARIANT=facebook --target-platform android-arm64 --no-tree-shake-icons
 
       - name: Publish split-apps release
         env:
@@ -140,10 +140,12 @@ jobs:
           cp "$(ls apps/weblibre/build/app/outputs/apk/tiktok/release/*.apk | head -1)" social-clone-tiktok.apk
           cp "$(ls apps/weblibre/build/app/outputs/apk/facebook/release/*.apk | head -1)" social-clone-facebook.apk
           ls -lh social-clone-*.apk
+          NOTES="Two separate FREE apps: Social Clone TikTok (10 TikTok profiles) and Social Clone Facebook (10 Facebook profiles). No TempMail36. Completely free - no license code, no plan."
+          TITLE="Social Clone Split Apps - TikTok and Facebook FREE (10 profiles each)"
           if gh release view split-apps >/dev/null 2>&1; then
             gh release upload split-apps social-clone-tiktok.apk social-clone-facebook.apk --clobber
+            gh release edit split-apps --title "$TITLE" --notes "$NOTES"
           else
             gh release create split-apps social-clone-tiktok.apk social-clone-facebook.apk \
-              --title "Social Clone Split Apps - TikTok and Facebook (10 profiles each)" \
-              --notes "Two separate apps: Social Clone TikTok (10 TikTok profiles) and Social Clone Facebook (10 Facebook profiles). No TempMail36. Single plan: 10 profiles, USD 2/month, SC10 license code."
+              --title "$TITLE" --notes "$NOTES"
           fi

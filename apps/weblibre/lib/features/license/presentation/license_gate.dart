@@ -9,54 +9,16 @@
  */
 
 import 'package:flutter/material.dart';
-import 'package:flutter_hooks/flutter_hooks.dart';
-import 'package:hooks_riverpod/hooks_riverpod.dart';
 
-import '../domain/license_repository.dart';
-import 'license_activation_screen.dart';
-import 'plan_screens.dart';
-
-/// Wraps the whole app: without an activated license the user only sees
-/// the locked funnel — the single 10-profile $2/month plan, then
-/// activation; the real app is not built at all.
-///
-/// The gate lives above the app router (MaterialApp.builder), so no
-/// Navigator is available here — funnel steps are switched with local
-/// state, not routes.
-class LicenseGate extends HookConsumerWidget {
+/// Social Clone is completely FREE (Qasim, 20 Dec 2026): no license code,
+/// no plan, no activation. The gate is a pass-through that returns
+/// [child] directly; the free profile cap (10) is enforced
+/// at profile-creation time, not here.
+class LicenseGate extends StatelessWidget {
   final Widget child;
 
   const LicenseGate({required this.child, super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final license = ref.watch(licenseRepositoryProvider);
-    // Funnel step: 0 plan (10 profiles, $2/month) → 1 activation.
-    final step = useState(0);
-
-    Widget locked() {
-      switch (step.value) {
-        case 1:
-          return LicenseActivationScreen(
-            onBack: () => step.value = 0,
-          );
-        default:
-          return PlanScreen(
-            profiles: 10,
-            price: '\$2/month',
-            bestValue: true,
-            ctaLabel: 'Activate License',
-            onCta: () => step.value = 1,
-            onHaveCode: () => step.value = 1,
-          );
-      }
-    }
-
-    return license.when(
-      data: (state) => state != null ? child : locked(),
-      // While the stored license is being read, stay on the locked side.
-      loading: locked,
-      error: (_, _) => locked(),
-    );
-  }
+  Widget build(BuildContext context) => child;
 }

@@ -201,11 +201,11 @@ class ProfileEditScreen extends HookConsumerWidget {
             .read(profileRepositoryProvider.notifier)
             .createProfile(name: name, authSettings: toSave);
       } on ProfileLimitReachedException catch (e) {
-        // Social Clone licensing: the device license caps profile count.
+        // Free profile cap (no license needed).
         if (context.mounted) {
           showErrorMessage(
             context,
-            'Profile limit reached (${e.maxProfiles}). Upgrade your license for more profiles.',
+            'Profile limit reached (${e.maxProfiles}).',
             persist: true,
           );
         }
