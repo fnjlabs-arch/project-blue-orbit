@@ -122,7 +122,7 @@ jobs:
           KEY_PATH: ${{ github.workspace }}/apps/weblibre/android/app/debug.keystore
           KEY_ALIAS: androiddebugkey
           KEY_PASSWORD: android
-        run: flutter build apk --release --flavor tiktok --dart-define=APP_VARIANT=tiktok --target-platform android-arm64 --no-tree-shake-icons
+        run: flutter build apk --release --flavor tiktok --dart-define=APP_VARIANT=tiktok --target-platform android-arm64 --split-per-abi --no-tree-shake-icons
 
       - name: Build Facebook-only APK
         working-directory: apps/weblibre
@@ -130,7 +130,7 @@ jobs:
           KEY_PATH: ${{ github.workspace }}/apps/weblibre/android/app/debug.keystore
           KEY_ALIAS: androiddebugkey
           KEY_PASSWORD: android
-        run: flutter build apk --release --flavor facebook --dart-define=APP_VARIANT=facebook --target-platform android-arm64 --no-tree-shake-icons
+        run: flutter build apk --release --flavor facebook --dart-define=APP_VARIANT=facebook --target-platform android-arm64 --split-per-abi --no-tree-shake-icons
 
       - name: Publish split-apps release
         env:
