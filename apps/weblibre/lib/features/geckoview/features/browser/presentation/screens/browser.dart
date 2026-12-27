@@ -1789,6 +1789,58 @@ class BrowserScreen extends HookConsumerWidget {
                   ),
                 ),
 
+              // Social Clone: bulky Profile pill over the site (Qasim,
+              // 28 Dec 2026, same as the Muse app) — one tap opens the
+              // profiles list to switch profile without Back presses.
+              if (kKioskMode &&
+                  !tabInFullScreen &&
+                  !ref.watch(shouldShowBrowserHomeProvider))
+                Positioned(
+                  right: 16,
+                  bottom: 24 + MediaQuery.paddingOf(context).bottom,
+                  child: Material(
+                    elevation: 6,
+                    borderRadius: BorderRadius.circular(999),
+                    color: Theme.of(context).colorScheme.primary,
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(999),
+                      onTap: () {
+                        ref
+                            .read(kioskHomeLevelProvider.notifier)
+                            .exitToProfiles();
+                        ref.read(forceBrowserHomeProvider.notifier).request();
+                      },
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 26,
+                          vertical: 16,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.switch_account,
+                              size: 26,
+                              color: Theme.of(context).colorScheme.onPrimary,
+                            ),
+                            const SizedBox(width: 10),
+                            Text(
+                              'Profile',
+                              style: TextStyle(
+                                fontSize: 20,
+                                fontWeight: FontWeight.bold,
+                                color: Theme.of(
+                                  context,
+                                ).colorScheme.onPrimary,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+
               // Layer 0.6: cursor tracking for the auto-hiding side rail. Below
               // everything else Flutter draws, so it only hears the cursor
               // while it is over the page itself.
