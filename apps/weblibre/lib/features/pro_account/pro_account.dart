@@ -10,6 +10,8 @@
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:collection/collection.dart';
 import 'package:flutter/material.dart';
@@ -554,6 +556,292 @@ Future<bool> confirmOpenWithoutProxy(
     ),
   );
   return result ?? false;
+}
+
+/// Result of checking a pair proxy's public IP (Qasim, 28 Dec 2026).
+class ProIpCheckResult {
+  final String ip;
+  final String country;
+  final String city;
+  const ProIpCheckResult({
+    required this.ip,
+    required this.country,
+    required this.city,
+  });
+}
+
+class ProIpCheckException implements Exception {
+  final String message;
+  const ProIpCheckException(this.message);
+  @override
+  String toString() => message;
+}
+
+const _ipCheckHost = 'ip-api.com';
+const _ipCheckPath = '/json/?fields=status,message,country,city,query';
+
+/// Reads exactly [count] bytes from [iterator], or throws on close.
+Future<Uint8List> _readExact(
+  StreamIterator<Uint8List> iterator,
+  List<int> buffer,
+  int count,
+) async {
+  while (buffer.length < count) {
+    if (!await iterator.moveNext()) {
+      throw const ProIpCheckException('Proxy closed the connection.');
+    }
+    buffer.addAll(iterator.current);
+  }
+  final out = Uint8List.fromList(buffer.sublist(0, count));
+  buffer.removeRange(0, count);
+  return out;
+}
+
+/// Asks ip-api.com through [proxy] itself (SOCKS5 or HTTP), so the
+/// answer is the IP Facebook/TikTok see for this pair — no browser
+/// tab needed. Throws [ProIpCheckException] with a readable message.
+Future<ProIpCheckResult> checkProProxyIp(ProProxy proxy) async {
+  final Socket socket;
+  try {
+    socket = await Socket.connect(
+      proxy.host,
+      proxy.port,
+      timeout: const Duration(seconds: 15),
+    );
+  } catch (_) {
+    throw const ProIpCheckException(
+      'Could not connect to the proxy. It may be offline or expired.',
+    );
+  }
+  socket.setOption(SocketOption.tcpNoDelay, true);
+  final iterator = StreamIterator<Uint8List>(socket);
+  final buffer = <int>[];
+  try {
+    final isSocks = proxy.protocol.startsWith('socks');
+    if (isSocks && proxy.protocol != 'socks5' && proxy.protocol != 'socks') {
+      throw ProIpCheckException(
+        'IP check supports SOCKS5/HTTP proxies, not ${proxy.protocol}.',
+      );
+    }
+    if (isSocks) {
+      final hasAuth = proxy.username.isNotEmpty;
+      socket.add([0x05, hasAuth ? 0x02 : 0x01, 0x00, if (hasAuth) 0x02]);
+      final greeting = await _readExact(iterator, buffer, 2)
+          .timeout(const Duration(seconds: 15));
+      if (greeting[0] != 0x05 || greeting[1] == 0xFF) {
+        throw const ProIpCheckException('Proxy refused the connection.');
+      }
+      if (greeting[1] == 0x02) {
+        final user = utf8.encode(proxy.username);
+        final pass = utf8.encode(proxy.password);
+        socket.add([0x01, user.length, ...user, pass.length, ...pass]);
+        final auth = await _readExact(iterator, buffer, 2)
+            .timeout(const Duration(seconds: 15));
+        if (auth[1] != 0x00) {
+          throw const ProIpCheckException(
+            'Proxy username/password was rejected.',
+          );
+        }
+      }
+      final hostBytes = utf8.encode(_ipCheckHost);
+      socket.add([
+        0x05, 0x01, 0x00, 0x03, hostBytes.length, ...hostBytes, 0x00, 0x50,
+      ]);
+      final reply = await _readExact(iterator, buffer, 4)
+          .timeout(const Duration(seconds: 15));
+      if (reply[1] != 0x00) {
+        throw const ProIpCheckException(
+          'Proxy could not reach the IP check server.',
+        );
+      }
+      final addressLength = switch (reply[3]) {
+        0x01 => 4,
+        0x04 => 16,
+        0x03 => (await _readExact(iterator, buffer, 1)
+                .timeout(const Duration(seconds: 15)))[0],
+        _ => throw const ProIpCheckException('Unexpected proxy reply.'),
+      };
+      await _readExact(iterator, buffer, addressLength + 2)
+          .timeout(const Duration(seconds: 15));
+      socket.add(utf8.encode(
+        'GET $_ipCheckPath HTTP/1.1\r\nHost: $_ipCheckHost\r\n'
+        'Connection: close\r\n\r\n',
+      ));
+    } else {
+      final auth = proxy.username.isEmpty
+          ? ''
+          : 'Proxy-Authorization: Basic '
+              '${base64Encode(utf8.encode('${proxy.username}:${proxy.password}'))}\r\n';
+      socket.add(utf8.encode(
+        'GET http://$_ipCheckHost$_ipCheckPath HTTP/1.1\r\n'
+        'Host: $_ipCheckHost\r\n$auth'
+        'Connection: close\r\n\r\n',
+      ));
+    }
+
+    final chunks = <int>[...buffer];
+    buffer.clear();
+    while (await iterator.moveNext().timeout(const Duration(seconds: 20))) {
+      chunks.addAll(iterator.current);
+      if (chunks.length > 65536) break;
+    }
+    final text = utf8.decode(chunks, allowMalformed: true);
+    final start = text.indexOf('{');
+    final end = text.lastIndexOf('}');
+    if (start < 0 || end <= start) {
+      throw const ProIpCheckException(
+        'Proxy answered, but the IP check failed. Try again.',
+      );
+    }
+    final decoded = jsonDecode(text.substring(start, end + 1));
+    if (decoded is! Map<String, dynamic> || decoded['status'] != 'success') {
+      throw const ProIpCheckException(
+        'IP check failed. The proxy may be offline or expired.',
+      );
+    }
+    return ProIpCheckResult(
+      ip: (decoded['query'] as String?) ?? '',
+      country: (decoded['country'] as String?) ?? '',
+      city: (decoded['city'] as String?) ?? '',
+    );
+  } on ProIpCheckException {
+    rethrow;
+  } on TimeoutException {
+    throw const ProIpCheckException(
+      'IP check timed out. The proxy may be slow or offline.',
+    );
+  } catch (_) {
+    throw const ProIpCheckException(
+      'IP check failed. The proxy may be offline or expired.',
+    );
+  } finally {
+    await iterator.cancel();
+    socket.destroy();
+  }
+}
+
+/// "Check IP" dialog for one Pro profile: runs [checkProProxyIp]
+/// through the pair proxy and shows IP, country and city.
+Future<void> showProIpCheck(
+  BuildContext context, {
+  required String profileName,
+  required int pairIndex,
+  required ProProxy? proxy,
+}) {
+  return showDialog<void>(
+    context: context,
+    builder: (context) => _ProIpCheckDialog(
+      profileName: profileName,
+      pairIndex: pairIndex,
+      proxy: proxy,
+    ),
+  );
+}
+
+class _ProIpCheckDialog extends StatefulWidget {
+  final String profileName;
+  final int pairIndex;
+  final ProProxy? proxy;
+  const _ProIpCheckDialog({
+    required this.profileName,
+    required this.pairIndex,
+    required this.proxy,
+  });
+
+  @override
+  State<_ProIpCheckDialog> createState() => _ProIpCheckDialogState();
+}
+
+class _ProIpCheckDialogState extends State<_ProIpCheckDialog> {
+  Future<ProIpCheckResult>? _check;
+
+  @override
+  void initState() {
+    super.initState();
+    final proxy = widget.proxy;
+    if (proxy != null) _check = checkProProxyIp(proxy);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final proxy = widget.proxy;
+    return AlertDialog(
+      icon: const Icon(Icons.public, size: 36),
+      title: Text('${widget.profileName} — Check IP'),
+      content: proxy == null
+          ? const Text(
+              'No proxy assigned to this profile, so it would use '
+              'your direct internet connection.',
+            )
+          : FutureBuilder<ProIpCheckResult>(
+              future: _check,
+              builder: (context, snapshot) {
+                if (snapshot.connectionState != ConnectionState.done) {
+                  return const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      SizedBox(
+                        width: 22,
+                        height: 22,
+                        child: CircularProgressIndicator(strokeWidth: 3),
+                      ),
+                      SizedBox(width: 14),
+                      Flexible(child: Text('Checking through the proxy…')),
+                    ],
+                  );
+                }
+                if (snapshot.hasError) {
+                  return Text(
+                    '${snapshot.error}',
+                    style: TextStyle(color: theme.colorScheme.error),
+                  );
+                }
+                final result = snapshot.data!;
+                final place = [
+                  if (result.city.isNotEmpty) result.city,
+                  if (result.country.isNotEmpty) result.country,
+                ].join(', ');
+                return Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      result.ip,
+                      style: theme.textTheme.headlineSmall?.copyWith(
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    if (place.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Text(place, style: theme.textTheme.titleMedium),
+                    ],
+                    const SizedBox(height: 10),
+                    Text(
+                      'Proxy ${widget.pairIndex} · ${proxy.displayLabel} '
+                      '(${proxy.protocol}) — this is the IP '
+                      'Facebook/TikTok see for ${widget.profileName}.',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                );
+              },
+            ),
+      actions: [
+        if (proxy != null)
+          TextButton(
+            onPressed: () => setState(() => _check = checkProProxyIp(proxy)),
+            child: const Text('Check again'),
+          ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Close'),
+        ),
+      ],
+    );
+  }
 }
 
 /// Sign-in gate for the Pro build: nothing (profiles or tabs) is shown

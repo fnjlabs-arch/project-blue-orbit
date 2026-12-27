@@ -294,6 +294,19 @@ class _ProfilesList extends HookConsumerWidget {
                             ? null
                             : () => _renameProfile(context, ref, profile),
                         proxyBadge: _proxyBadge(proSession, profile.name),
+                        onCheckIp: appVariant.isPro &&
+                                proSession != null &&
+                                proPairIndex(profile.name) != null
+                            ? () {
+                                final pair = proPairIndex(profile.name)!;
+                                showProIpCheck(
+                                  context,
+                                  profileName: profile.name,
+                                  pairIndex: pair,
+                                  proxy: proSession.proxyForPair(pair),
+                                );
+                              }
+                            : null,
                         onTap: () async {
                           final pair = proPairIndex(profile.name);
                           if (appVariant.isPro &&
@@ -368,6 +381,7 @@ class _ProfileCard extends StatelessWidget {
   final VoidCallback onTap;
   final VoidCallback? onRename;
   final ({String text, bool warning})? proxyBadge;
+  final VoidCallback? onCheckIp;
 
   const _ProfileCard({
     required this.profile,
@@ -375,6 +389,7 @@ class _ProfileCard extends StatelessWidget {
     required this.onTap,
     required this.onRename,
     this.proxyBadge,
+    this.onCheckIp,
   });
 
   @override
@@ -464,6 +479,12 @@ class _ProfileCard extends StatelessWidget {
                     ],
                   ),
                 ),
+                if (onCheckIp != null)
+                  OutlinedButton.icon(
+                    onPressed: onCheckIp,
+                    icon: const Icon(Icons.public, size: 18),
+                    label: const Text('Check IP'),
+                  ),
                 if (onRename != null)
                   IconButton(
                     onPressed: onRename,
@@ -642,6 +663,21 @@ class _ProfileHome extends HookConsumerWidget {
                     ),
                   ),
                 ],
+              ),
+            ],
+            if (appVariant.isPro && proSession != null && pair != null) ...[
+              const SizedBox(height: 16),
+              Center(
+                child: OutlinedButton.icon(
+                  onPressed: () => showProIpCheck(
+                    context,
+                    profileName: active?.name ?? 'This profile',
+                    pairIndex: pair,
+                    proxy: pairProxy,
+                  ),
+                  icon: const Icon(Icons.public),
+                  label: const Text('Check IP'),
+                ),
               ),
             ],
             const SizedBox(height: 36),
