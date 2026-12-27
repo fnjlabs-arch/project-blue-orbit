@@ -18,7 +18,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_singbox_proxy/flutter_singbox_proxy.dart';
+import 'package:flutter_mozilla_components/flutter_mozilla_components.dart'
+    show GeckoPrefService;
 import 'package:http/http.dart' as http;
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/filesystem.dart';
 import '../../core/logger.dart';
@@ -43,6 +46,40 @@ import '../user/domain/repositories/proxy_routing_settings.dart';
 /// the free split/combined builds never touch this code path.
 const proDashboardLoginUrl =
     'https://proxy-dashboard.qs62765.workers.dev/api/login';
+
+/// WhatsApp support number (international, digits only, e.g.
+/// '923001234567'). Empty until Qasim gives the support number —
+/// the button then explains support is coming soon instead of
+/// opening a wrong chat. Never put another business's number here.
+const proSupportWhatsAppNumber = '';
+
+/// Opens WhatsApp support, or explains it is not set up yet.
+Future<void> openProWhatsAppSupport(BuildContext context) async {
+  if (proSupportWhatsAppNumber.isEmpty) {
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        icon: const Icon(Icons.support_agent, size: 36),
+        title: const Text('WhatsApp Support'),
+        content: const Text(
+          'Support number will be added soon. '
+          'Please contact the person you bought this account from.',
+        ),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
+    );
+    return;
+  }
+  await launchUrl(
+    Uri.parse('https://wa.me/$proSupportWhatsAppNumber'),
+    mode: LaunchMode.externalApplication,
+  );
+}
 
 const _sessionKey = 'social_clone_pro_session_v1';
 
@@ -134,6 +171,10 @@ class ProSession {
 
   /// Expiry date as the dashboard reports it (`YYYY-MM-DD`).
   final String expires;
+
+  /// Account balance as the dashboard reports it (renewal payments
+  /// the admin added), shown so the user can see a renew landed.
+  final num balance;
   final List<ProProxy> proxies;
 
   /// True when this session came from the local cache because the
@@ -144,8 +185,24 @@ class ProSession {
     required this.username,
     required this.expires,
     required this.proxies,
+    this.balance = 0,
     this.offline = false,
   });
+
+  /// Whole days left until expiry (0 = expires today, negative =
+  /// already expired), or null when no expiry is known.
+  int? get daysLeft {
+    final expiry = DateTime.tryParse(expires);
+    if (expiry == null) return null;
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    return DateTime(expiry.year, expiry.month, expiry.day)
+        .difference(today)
+        .inDays;
+  }
+
+  String get balanceLabel =>
+      balance % 1 == 0 ? '${balance.toInt()}' : balance.toStringAsFixed(2);
 
   /// Proxy for pair [pairIndex] (1-based), or null when the account
   /// has fewer proxies than pairs.
@@ -202,6 +259,9 @@ Future<ProSession> _dashboardLogin(String username, String password) async {
     return ProSession(
       username: (body['username'] as String?) ?? username,
       expires: (body['expires'] as String?) ?? '',
+      balance: body['balance'] is num
+          ? body['balance'] as num
+          : num.tryParse('${body['balance']}') ?? 0,
       proxies: [
         if (rawProxies is List)
           for (final entry in rawProxies)
@@ -292,6 +352,9 @@ class ProAuthNotifier extends AsyncNotifier<ProAuthState> {
           session: ProSession(
             username: username,
             expires: expires,
+            balance: saved['balance'] is num
+                ? saved['balance'] as num
+                : num.tryParse('${saved['balance']}') ?? 0,
             offline: true,
             proxies: [
               if (rawProxies is List)
@@ -318,6 +381,7 @@ class ProAuthNotifier extends AsyncNotifier<ProAuthState> {
         'username': username,
         'password': password,
         'expires': session.expires,
+        'balance': session.balance,
         'proxies': [for (final proxy in session.proxies) proxy.toJson()],
       }),
     );
@@ -328,6 +392,28 @@ class ProAuthNotifier extends AsyncNotifier<ProAuthState> {
     final session = await _dashboardLogin(username.trim(), password);
     await _persist(username.trim(), password, session);
     state = AsyncData(ProAuthState(session: session));
+  }
+
+  /// Re-fetches the account from the dashboard (new proxies,
+  /// balance, expiry) without restarting the app. Throws
+  /// [ProLoginException] with a readable message on failure; the
+  /// current session is kept in that case.
+  Future<ProSession> refresh() async {
+    final raw = await _storage.read(key: _sessionKey);
+    Map<String, dynamic> saved = const {};
+    try {
+      final decoded = raw == null ? null : jsonDecode(raw);
+      if (decoded is Map<String, dynamic>) saved = decoded;
+    } catch (_) {}
+    final username = (saved['username'] as String?) ?? '';
+    final password = (saved['password'] as String?) ?? '';
+    if (username.isEmpty || password.isEmpty) {
+      throw const ProLoginException('Please sign in again.');
+    }
+    final session = await _dashboardLogin(username, password);
+    await _persist(username, password, session);
+    state = AsyncData(ProAuthState(session: session));
+    return session;
   }
 
   Future<void> logout(WidgetRef ref) async {
@@ -523,6 +609,22 @@ Future<void> _clearProProxy(WidgetRef ref) async {
       await runtime.stopProfiles([profile.id]);
     } catch (_) {}
     await profilesRepo.updateProfile(profile.copyWith(autostart: false));
+  }
+}
+
+/// USA locale for Pro profiles (Qasim, 28 Dec 2026): pages see
+/// en-US language/region. Note: Gecko takes the *timezone* from
+/// Android itself and offers no per-profile timezone pref, so the
+/// clock timezone still follows the phone; a true timezone spoof
+/// needs a content-script extension (not in this build).
+Future<void> applyProUsaLocale() async {
+  try {
+    await GeckoPrefService().applyPrefs({
+      'intl.accept_languages': 'en-US,en',
+      'intl.locale.requested': 'en-US',
+    });
+  } catch (e, s) {
+    logger.w('Pro USA locale prefs failed', error: e, stackTrace: s);
   }
 }
 
@@ -862,6 +964,7 @@ class _ProGateState extends ConsumerState<ProGate> {
   Future<void> _runSetup(ProSession session) async {
     await ensureProProfiles(ref);
     await applyProProxyForActiveProfile(ref, session);
+    await applyProUsaLocale();
   }
 
   @override

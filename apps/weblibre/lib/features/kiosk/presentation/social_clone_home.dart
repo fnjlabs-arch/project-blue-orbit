@@ -20,9 +20,11 @@ import '../../geckoview/domain/providers/tab_state.dart';
 import '../../geckoview/domain/repositories/tab.dart';
 import '../../geckoview/features/tabs/data/entities/tab_mode.dart';
 import '../../license/domain/license_code.dart';
+import '../../geckoview/features/browser/domain/services/browser_data.dart';
 import '../../license/domain/license_repository.dart';
 import '../../pro_account/pro_account.dart';
 import '../../user/domain/presentation/utils/profile_switch_handler.dart';
+import '../../user/data/models/general_settings.dart';
 import '../../user/domain/repositories/profile.dart';
 import '../domain/allowlist.dart';
 import '../domain/app_variant.dart';
@@ -185,6 +187,70 @@ class _ProfilesList extends HookConsumerWidget {
     }
   }
 
+  /// Clear one Pro profile (Qasim, 28 Dec 2026): the active profile
+  /// has its browsing data wiped in place; another profile is
+  /// deleted and recreated empty by the Pro setup on restart.
+  Future<void> _clearProfile(
+    BuildContext context,
+    WidgetRef ref,
+    Profile profile,
+  ) async {
+    final isActive = profile.uuidValue == filesystem.selectedProfile;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        icon: const Icon(Icons.delete_sweep, size: 36),
+        title: Text('Clear ${profile.name}?'),
+        content: Text(
+          'All logins, cookies and history in ${profile.name} will '
+          'be removed. The profile itself stays.'
+          '${isActive ? '' : '\n\nThe app will restart to clear it.'}',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Clear profile'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !context.mounted) return;
+    try {
+      if (isActive) {
+        await ref
+            .read(browserDataServiceProvider.notifier)
+            .deleteData(DeleteBrowsingDataType.values.toSet());
+        if (!context.mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('${profile.name} cleared.')),
+        );
+      } else {
+        final queued = await ref
+            .read(profileRepositoryProvider.notifier)
+            .deleteProfile(profile.uuidValue.uuid);
+        if (!context.mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              queued
+                  ? 'Clearing ${profile.name} — app restarting…'
+                  : 'Could not clear ${profile.name}.',
+            ),
+          ),
+        );
+      }
+    } catch (_) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not clear ${profile.name}.')),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
@@ -237,11 +303,49 @@ class _ProfilesList extends HookConsumerWidget {
                           child: Text(
                             '${proSession.username} · expires '
                             '${proSession.expires}'
+                            '${proSession.daysLeft == null ? '' : proSession.daysLeft! < 0 ? ' · expired' : proSession.daysLeft == 0 ? ' · expires today' : ' · ${proSession.daysLeft} days left'}'
+                            ' · Balance: ${proSession.balanceLabel}'
                             '${proSession.offline ? ' · offline' : ''}',
                             style: theme.textTheme.bodyMedium?.copyWith(
                               fontWeight: FontWeight.w600,
                             ),
                           ),
+                        ),
+                        IconButton(
+                          tooltip: 'Refresh account',
+                          icon: const Icon(Icons.refresh),
+                          onPressed: () async {
+                            try {
+                              final session = await ref
+                                  .read(proAuthProvider.notifier)
+                                  .refresh();
+                              await applyProProxyForActiveProfile(
+                                ref,
+                                session,
+                              );
+                              if (!context.mounted) return;
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    'Refreshed · expires '
+                                    '${session.expires} · '
+                                    'Balance: ${session.balanceLabel}',
+                                  ),
+                                ),
+                              );
+                            } on ProLoginException catch (e) {
+                              if (!context.mounted) return;
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(content: Text(e.message)),
+                              );
+                            }
+                          },
+                        ),
+                        IconButton(
+                          tooltip: 'WhatsApp support',
+                          icon: const Icon(Icons.support_agent),
+                          onPressed: () =>
+                              openProWhatsAppSupport(context),
                         ),
                         TextButton.icon(
                           onPressed: () => ref
@@ -294,6 +398,9 @@ class _ProfilesList extends HookConsumerWidget {
                             ? null
                             : () => _renameProfile(context, ref, profile),
                         proxyBadge: _proxyBadge(proSession, profile.name),
+                        onClear: appVariant.isPro
+                            ? () => _clearProfile(context, ref, profile)
+                            : null,
                         onCheckIp: appVariant.isPro &&
                                 proSession != null &&
                                 proPairIndex(profile.name) != null
@@ -382,6 +489,7 @@ class _ProfileCard extends StatelessWidget {
   final VoidCallback? onRename;
   final ({String text, bool warning})? proxyBadge;
   final VoidCallback? onCheckIp;
+  final VoidCallback? onClear;
 
   const _ProfileCard({
     required this.profile,
@@ -390,6 +498,7 @@ class _ProfileCard extends StatelessWidget {
     required this.onRename,
     this.proxyBadge,
     this.onCheckIp,
+    this.onClear,
   });
 
   @override
@@ -484,6 +593,12 @@ class _ProfileCard extends StatelessWidget {
                     onPressed: onCheckIp,
                     icon: const Icon(Icons.public, size: 18),
                     label: const Text('Check IP'),
+                  ),
+                if (onClear != null)
+                  IconButton(
+                    onPressed: onClear,
+                    icon: const Icon(Icons.delete_sweep),
+                    tooltip: 'Clear profile',
                   ),
                 if (onRename != null)
                   IconButton(
