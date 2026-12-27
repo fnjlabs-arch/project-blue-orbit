@@ -20,6 +20,7 @@ import 'package:http/http.dart' as http;
 
 import '../../core/filesystem.dart';
 import '../../core/logger.dart';
+import '../../domain/entities/profile.dart';
 import '../kiosk/domain/app_variant.dart';
 import '../proxy/data/forms/singbox_form_specs.dart';
 import '../proxy/data/proxy_connection.dart';

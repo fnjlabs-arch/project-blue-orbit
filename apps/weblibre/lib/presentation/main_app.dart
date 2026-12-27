@@ -154,6 +154,7 @@ class MainApp extends HookConsumerWidget {
                 ),
               ),
               ),
+              ),
             );
           },
         );
