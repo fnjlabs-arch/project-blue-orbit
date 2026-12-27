@@ -27,6 +27,7 @@ import 'package:weblibre/domain/services/app_initialization.dart';
 import 'package:weblibre/features/geckoview/domain/providers.dart';
 import 'package:weblibre/features/kiosk/domain/allowlist_guard.dart';
 import 'package:weblibre/features/license/presentation/license_gate.dart';
+import 'package:weblibre/features/pro_account/pro_account.dart';
 import 'package:weblibre/features/sync/domain/entities/sync_repository_state.dart';
 import 'package:weblibre/features/sync/domain/repositories/sync.dart';
 import 'package:weblibre/features/web_search/domain/controllers/sandbox_capture_controller.dart';
@@ -130,7 +131,10 @@ class MainApp extends HookConsumerWidget {
             // LicenseGate is a pass-through (10 free profiles each,
             // no code).
             // AllowlistGuard closes tabs that leave TikTok/Facebook.
-            return LicenseGate(
+            // ProGate is a pass-through except in the Pro build, where
+            // it requires dashboard sign-in before anything is shown.
+            return ProGate(
+              child: LicenseGate(
               child: AllowlistGuard(
                 child: _AppMediaQueryOverrides(
                 uiScaleFactor: uiScaleFactor,
@@ -149,8 +153,8 @@ class MainApp extends HookConsumerWidget {
                   ),
                 ),
               ),
-            ),
-          );
+              ),
+            );
           },
         );
       },

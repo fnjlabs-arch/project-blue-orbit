@@ -10,20 +10,24 @@
 
 /// Which single-platform app this build is (Qasim, 9 Dec 2026 split).
 ///
-/// Set at build time: `--dart-define=APP_VARIANT=tiktok|facebook`.
+/// Set at build time: `--dart-define=APP_VARIANT=tiktok|facebook|pro`.
 /// The two split apps share this codebase; each shows only its own
 /// platform button and only allows its own platform's hosts.
 /// Default (no define) is the legacy combined Social Clone.
+/// `pro` is Social Clone Pro (27 Dec 2026): one app, fixed
+/// 5 Facebook + 5 TikTok profiles, dashboard sign-in, pair proxies.
 enum AppVariant {
   combined('Social Clone'),
   tiktok('Social Clone TikTok'),
-  facebook('Social Clone Facebook');
+  facebook('Social Clone Facebook'),
+  pro('Social Clone Pro');
 
   final String displayName;
   const AppVariant(this.displayName);
 
   bool get showsTikTok => this != AppVariant.facebook;
   bool get showsFacebook => this != AppVariant.tiktok;
+  bool get isPro => this == AppVariant.pro;
 }
 
 const String _variantName =
@@ -33,4 +37,6 @@ const AppVariant appVariant = _variantName == 'tiktok'
     ? AppVariant.tiktok
     : _variantName == 'facebook'
         ? AppVariant.facebook
-        : AppVariant.combined;
+        : _variantName == 'pro'
+            ? AppVariant.pro
+            : AppVariant.combined;

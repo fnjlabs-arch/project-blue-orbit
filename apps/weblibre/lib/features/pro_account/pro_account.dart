@@ -1,0 +1,847 @@
+/*
+ * This file is part of Social Clone
+ * (see https://github.com/fnjlabs-arch/Social-Clone).
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as
+ * published by the Free Software Foundation, either version 3 of the
+ * License, or (at your option) any later version.
+ */
+
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:collection/collection.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_singbox_proxy/flutter_singbox_proxy.dart';
+import 'package:http/http.dart' as http;
+
+import '../../core/filesystem.dart';
+import '../../core/logger.dart';
+import '../kiosk/domain/app_variant.dart';
+import '../proxy/data/forms/singbox_form_specs.dart';
+import '../proxy/data/proxy_connection.dart';
+import '../proxy/domain/repositories/singbox_proxy_credentials.dart';
+import '../proxy/domain/repositories/singbox_proxy_profiles.dart';
+import '../proxy/domain/repositories/singbox_proxy_runtime.dart';
+import '../user/data/models/proxy_routing_settings.dart';
+import '../user/domain/repositories/profile.dart';
+import '../user/domain/repositories/proxy_routing_settings.dart';
+
+/// Social Clone Pro account + proxy wiring (Qasim, 27 Dec 2026).
+///
+/// One combined app: 5 Facebook + 5 TikTok profiles. The user signs in
+/// with the proxy-dashboard account; the dashboard returns up to 5
+/// proxies and pair i (Facebook i + TikTok i) runs through proxy i.
+///
+/// Only active in the `pro` build (`--dart-define=APP_VARIANT=pro`);
+/// the free split/combined builds never touch this code path.
+const proDashboardLoginUrl =
+    'https://proxy-dashboard.qs62765.workers.dev/api/login';
+
+const _sessionKey = 'social_clone_pro_session_v1';
+
+/// The fixed profile set, in display order. Pair index is 1-based:
+/// Facebook i and TikTok i share proxy i.
+const proProfileNames = <String>[
+  'Facebook 1',
+  'Facebook 2',
+  'Facebook 3',
+  'Facebook 4',
+  'Facebook 5',
+  'TikTok 1',
+  'TikTok 2',
+  'TikTok 3',
+  'TikTok 4',
+  'TikTok 5',
+];
+
+/// Pair index (1-5) for a Pro profile name, or null for any other name.
+int? proPairIndex(String profileName) {
+  final match = RegExp(r'^(Facebook|TikTok) ([1-5])$').firstMatch(profileName);
+  if (match == null) return null;
+  return int.parse(match.group(2)!);
+}
+
+/// True when [profileName] is one of the TikTok profiles.
+bool proIsTikTok(String profileName) => profileName.startsWith('TikTok ');
+
+/// One proxy as returned by the dashboard login API.
+class ProProxy {
+  final String label;
+  final String host;
+  final int port;
+  final String username;
+  final String password;
+
+  /// Raw protocol from the dashboard, e.g. `socks5` or `http`.
+  final String protocol;
+
+  const ProProxy({
+    required this.label,
+    required this.host,
+    required this.port,
+    required this.username,
+    required this.password,
+    required this.protocol,
+  });
+
+  factory ProProxy.fromJson(Map<String, dynamic> json) {
+    return ProProxy(
+      label: (json['label'] as String?)?.trim() ?? '',
+      host: (json['host'] as String?)?.trim() ?? '',
+      port: json['port'] is int
+          ? json['port'] as int
+          : int.tryParse('${json['port']}') ?? 0,
+      username: (json['username'] as String?) ?? '',
+      password: (json['password'] as String?) ?? '',
+      protocol: ((json['protocol'] as String?) ?? 'socks5')
+          .trim()
+          .toLowerCase(),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'label': label,
+    'host': host,
+    'port': port,
+    'username': username,
+    'password': password,
+    'protocol': protocol,
+  };
+
+  bool get isUsable => host.isNotEmpty && port > 0 && port <= 65535;
+
+  /// sing-box profile type for this proxy, or null when the protocol
+  /// is one sing-box cannot speak here.
+  SingboxProxyProfileType? get singboxType => switch (protocol) {
+    'socks5' || 'socks' || 'socks4' || 'socks4a' => SingboxProxyProfileType.socks,
+    'http' || 'https' => SingboxProxyProfileType.http,
+    _ => null,
+  };
+
+  String get displayLabel => label.isNotEmpty ? label : host;
+}
+
+/// A signed-in dashboard account.
+class ProSession {
+  final String username;
+
+  /// Expiry date as the dashboard reports it (`YYYY-MM-DD`).
+  final String expires;
+  final List<ProProxy> proxies;
+
+  /// True when this session came from the local cache because the
+  /// dashboard could not be reached at startup (still within expiry).
+  final bool offline;
+
+  const ProSession({
+    required this.username,
+    required this.expires,
+    required this.proxies,
+    this.offline = false,
+  });
+
+  /// Proxy for pair [pairIndex] (1-based), or null when the account
+  /// has fewer proxies than pairs.
+  ProProxy? proxyForPair(int pairIndex) {
+    if (pairIndex < 1 || pairIndex > proxies.length) return null;
+    final proxy = proxies[pairIndex - 1];
+    return proxy.isUsable && proxy.singboxType != null ? proxy : null;
+  }
+}
+
+class ProAuthState {
+  final ProSession? session;
+
+  /// Message to show on the sign-in screen (expired, disabled, …).
+  final String? message;
+
+  const ProAuthState({this.session, this.message});
+}
+
+/// Login failure with a user-readable [message].
+class ProLoginException implements Exception {
+  final String message;
+  const ProLoginException(this.message);
+  @override
+  String toString() => message;
+}
+
+Future<ProSession> _dashboardLogin(String username, String password) async {
+  final http.Response response;
+  try {
+    response = await http
+        .post(
+          Uri.parse(proDashboardLoginUrl),
+          headers: {'Content-Type': 'application/json'},
+          body: jsonEncode({'username': username, 'password': password}),
+        )
+        .timeout(const Duration(seconds: 20));
+  } catch (_) {
+    throw const ProLoginException(
+      'Could not reach the server. Check your internet and try again.',
+    );
+  }
+
+  Map<String, dynamic> body;
+  try {
+    final decoded = jsonDecode(response.body);
+    body = decoded is Map<String, dynamic> ? decoded : const {};
+  } catch (_) {
+    body = const {};
+  }
+
+  if (response.statusCode == 200 && body['ok'] == true) {
+    final rawProxies = body['proxies'];
+    return ProSession(
+      username: (body['username'] as String?) ?? username,
+      expires: (body['expires'] as String?) ?? '',
+      proxies: [
+        if (rawProxies is List)
+          for (final entry in rawProxies)
+            if (entry is Map<String, dynamic> && entry['active'] != false)
+              ProProxy.fromJson(entry),
+      ],
+    );
+  }
+
+  final error = (body['error'] as String?)?.trim();
+  throw ProLoginException(
+    switch (error) {
+      'Invalid username or password' =>
+        'Wrong username or password. Please check and try again.',
+      'Account disabled' =>
+        'This account is disabled. Please contact support.',
+      'Account expired' =>
+        'This account has expired'
+            '${body['expires'] != null ? ' on ${body['expires']}' : ''}. '
+            'Please renew to continue.',
+      _ => error != null && error.isNotEmpty
+          ? error
+          : 'Sign-in failed (server error ${response.statusCode}). '
+                'Please try again.',
+    },
+  );
+}
+
+bool _isExpired(String expires) {
+  if (expires.isEmpty) return false;
+  final today = DateTime.now();
+  final todayKey =
+      '${today.year.toString().padLeft(4, '0')}-'
+      '${today.month.toString().padLeft(2, '0')}-'
+      '${today.day.toString().padLeft(2, '0')}';
+  return expires.compareTo(todayKey) < 0;
+}
+
+/// Owns the Pro session: restore + re-validate on start, sign-in,
+/// sign-out. Credentials and proxies live in secure storage
+/// (Android Keystore-backed) so the account can be re-validated and
+/// its proxies refreshed on every app start.
+class ProAuthNotifier extends AsyncNotifier<ProAuthState> {
+  static const _storage = FlutterSecureStorage();
+
+  @override
+  Future<ProAuthState> build() async {
+    final raw = await _storage.read(key: _sessionKey);
+    if (raw == null) return const ProAuthState();
+
+    Map<String, dynamic> saved;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map<String, dynamic>) return const ProAuthState();
+      saved = decoded;
+    } catch (_) {
+      return const ProAuthState();
+    }
+
+    final username = (saved['username'] as String?) ?? '';
+    final password = (saved['password'] as String?) ?? '';
+    final expires = (saved['expires'] as String?) ?? '';
+    if (username.isEmpty || password.isEmpty) {
+      return const ProAuthState();
+    }
+
+    if (_isExpired(expires)) {
+      await _storage.delete(key: _sessionKey);
+      return ProAuthState(
+        message:
+            'Your account expired on $expires. '
+            'Please renew, then sign in again.',
+      );
+    }
+
+    // Re-validate against the dashboard so a disabled/expired account
+    // or a changed proxy list takes effect on the next app start.
+    try {
+      final session = await _dashboardLogin(username, password);
+      await _persist(username, password, session);
+      return ProAuthState(session: session);
+    } on ProLoginException catch (e) {
+      if (e.message.startsWith('Could not reach')) {
+        // Offline start within the paid period: keep working with the
+        // cached proxies rather than locking the user out.
+        final rawProxies = saved['proxies'];
+        return ProAuthState(
+          session: ProSession(
+            username: username,
+            expires: expires,
+            offline: true,
+            proxies: [
+              if (rawProxies is List)
+                for (final entry in rawProxies)
+                  if (entry is Map<String, dynamic>)
+                    ProProxy.fromJson(entry),
+            ],
+          ),
+        );
+      }
+      await _storage.delete(key: _sessionKey);
+      return ProAuthState(message: e.message);
+    }
+  }
+
+  Future<void> _persist(
+    String username,
+    String password,
+    ProSession session,
+  ) {
+    return _storage.write(
+      key: _sessionKey,
+      value: jsonEncode({
+        'username': username,
+        'password': password,
+        'expires': session.expires,
+        'proxies': [for (final proxy in session.proxies) proxy.toJson()],
+      }),
+    );
+  }
+
+  /// Throws [ProLoginException] with a readable message on failure.
+  Future<void> login(String username, String password) async {
+    final session = await _dashboardLogin(username.trim(), password);
+    await _persist(username.trim(), password, session);
+    state = AsyncData(ProAuthState(session: session));
+  }
+
+  Future<void> logout(WidgetRef ref) async {
+    await _storage.delete(key: _sessionKey);
+    // Drop this profile's proxy routing so nothing keeps running
+    // through the signed-out account's proxy behind the sign-in gate.
+    try {
+      await _clearProProxy(ref);
+    } catch (e, s) {
+      logger.w('Pro logout proxy cleanup failed', error: e, stackTrace: s);
+    }
+    state = const AsyncData(ProAuthState());
+  }
+}
+
+final proAuthProvider = AsyncNotifierProvider<ProAuthNotifier, ProAuthState>(
+  ProAuthNotifier.new,
+);
+
+/// Name of the sing-box proxy profile this feature manages inside each
+/// user profile's own database.
+String _proProxyProfileName(int pairIndex) => 'SadSha Proxy $pairIndex';
+
+/// Creates the fixed Facebook 1-5 / TikTok 1-5 profile set if missing.
+///
+/// A fresh install starts with a single `Default` profile, which counts
+/// toward the 10-profile cap, so it is renamed to `Facebook 1` (its data
+/// is empty) instead of creating an eleventh profile.
+Future<void> ensureProProfiles(WidgetRef ref) async {
+  final repository = ref.read(profileRepositoryProvider.notifier);
+  var existing = await ref.read(profileRepositoryProvider.future);
+  final names = existing.map((profile) => profile.name).toSet();
+
+  if (!names.contains('Facebook 1')) {
+    for (final profile in existing) {
+      if (profile.name == 'Default') {
+        await repository.updateProfileMetadata(
+          profile.copyWith.name('Facebook 1'),
+        );
+        names
+          ..remove('Default')
+          ..add('Facebook 1');
+        break;
+      }
+    }
+  }
+
+  for (final name in proProfileNames) {
+    if (!names.contains(name)) {
+      await repository.createProfile(name: name);
+      names.add(name);
+    }
+  }
+
+  existing = await ref.read(profileRepositoryProvider.future);
+  logger.i('Pro profiles ready: ${existing.length} profiles');
+}
+
+/// Points the *active* profile's routing at its pair proxy (or clears
+/// routing when the account has no proxy for this pair).
+///
+/// Each user profile has its own database, so the sing-box profile row
+/// is created/updated inside whichever profile is active; switching
+/// profiles restarts the app and this runs again for the new profile.
+Future<void> applyProProxyForActiveProfile(
+  WidgetRef ref,
+  ProSession session,
+) async {
+  final profiles = await ref.read(profileRepositoryProvider.future);
+  final activeName = profiles
+      .where((profile) => profile.uuidValue == filesystem.selectedProfile)
+      .map((profile) => profile.name)
+      .firstOrNull;
+  final pairIndex = activeName == null ? null : proPairIndex(activeName);
+  if (pairIndex == null) {
+    logger.w('Pro: active profile "$activeName" is not a Pro profile');
+    return;
+  }
+
+  final proxy = session.proxyForPair(pairIndex);
+  if (proxy == null) {
+    await _clearProProxy(ref);
+    logger.w('Pro: no proxy assigned for pair $pairIndex ($activeName)');
+    return;
+  }
+
+  final type = proxy.singboxType!;
+  final spec = singboxProxyFormSpecs[type]!;
+  final values = <String, String>{
+    'server': proxy.host,
+    'server_port': '${proxy.port}',
+    if (type == SingboxProxyProfileType.socks)
+      'version': proxy.protocol == 'socks4a'
+          ? '4a'
+          : proxy.protocol == 'socks4'
+          ? '4'
+          : '5',
+    if (proxy.protocol == 'https') 'tls.enabled': 'true',
+    'username': proxy.username,
+    'password': proxy.password,
+  };
+  final configJson = spec.toConfigJson(values);
+  final secretJson = spec.toSecretJson(values);
+
+  final profilesRepo = ref.read(singboxProxyProfilesRepositoryProvider.notifier);
+  final existing = await profilesRepo.fetchProfiles();
+  final name = _proProxyProfileName(pairIndex);
+  final current = existing.where((p) => p.name == name).firstOrNull;
+
+  final String proxyProfileId;
+  if (current == null) {
+    final created = await profilesRepo.createProfile(
+      name: name,
+      type: type,
+      configJson: configJson,
+      secretJson: secretJson,
+      autostart: true,
+    );
+    proxyProfileId = created.id;
+  } else {
+    proxyProfileId = current.id;
+    await profilesRepo.updateProfile(
+      current.copyWith(
+        type: type,
+        configJson: configJson,
+        autostart: true,
+      ),
+      secretJson: secretJson,
+    );
+    if (secretJson == null) {
+      await ref
+          .read(singboxProxyCredentialsRepositoryProvider.notifier)
+          .deleteSecretJson(proxyProfileId);
+    }
+  }
+
+  final connection = SingboxProxyConnectionId(proxyProfileId);
+  final routingRepo = ref.read(proxyRoutingSettingsRepositoryProvider.notifier);
+  final routing = await routingRepo.fetchSettings();
+  await routingRepo.updateSettings(
+    (_) => ProxyRoutingSettings(
+      regularTabsMode: ProxyRegularTabRoutingMode.all,
+      regularTabsProxyConnectionId: connection,
+      privateTabsProxyConnectionId: connection,
+      isolationContextRoutes: routing.isolationContextRoutes,
+    ),
+  );
+
+  // (Re)start so a changed proxy takes effect immediately; autostart
+  // covers later cold starts.
+  final runtime = ref.read(singboxProxyRuntimeRepositoryProvider.notifier);
+  try {
+    await runtime.stopProfiles([proxyProfileId]);
+  } catch (_) {
+    // Not running yet — starting below is what matters.
+  }
+  try {
+    await runtime.startProfile(proxyProfileId);
+  } catch (e, s) {
+    // Routing already points at this proxy, so traffic waits/blocks
+    // rather than leaking direct; autostart and on-demand start retry.
+    // A dead proxy must not lock a valid account out of the app.
+    logger.w('Pro proxy start failed', error: e, stackTrace: s);
+  }
+  logger.i(
+    'Pro: $activeName routed through proxy $pairIndex '
+    '(${proxy.protocol} ${proxy.host}:${proxy.port})',
+  );
+}
+
+/// Removes Pro routing (and stops the managed proxy) in the active
+/// profile. Used on logout and for pairs with no assigned proxy, so a
+/// stale proxy from a previous account is never silently reused.
+Future<void> _clearProProxy(WidgetRef ref) async {
+  final routingRepo = ref.read(proxyRoutingSettingsRepositoryProvider.notifier);
+  final routing = await routingRepo.fetchSettings();
+  await routingRepo.updateSettings(
+    (_) => ProxyRoutingSettings(
+      regularTabsMode: ProxyRegularTabRoutingMode.container,
+      regularTabsProxyConnectionId: null,
+      privateTabsProxyConnectionId: null,
+      isolationContextRoutes: routing.isolationContextRoutes,
+    ),
+  );
+
+  final profilesRepo = ref.read(singboxProxyProfilesRepositoryProvider.notifier);
+  final existing = await profilesRepo.fetchProfiles();
+  final runtime = ref.read(singboxProxyRuntimeRepositoryProvider.notifier);
+  for (final profile in existing.where(
+    (p) => p.name.startsWith('SadSha Proxy '),
+  )) {
+    try {
+      await runtime.stopProfiles([profile.id]);
+    } catch (_) {}
+    await profilesRepo.updateProfile(profile.copyWith(autostart: false));
+  }
+}
+
+/// Warns that this pair has no proxy and opening it uses the direct
+/// connection. Returns true when the user chooses to open anyway.
+Future<bool> confirmOpenWithoutProxy(
+  BuildContext context,
+  String profileName,
+) async {
+  final result = await showDialog<bool>(
+    context: context,
+    builder: (context) => AlertDialog(
+      icon: const Icon(Icons.warning_amber_rounded, size: 36),
+      title: const Text('No proxy assigned'),
+      content: Text(
+        '$profileName has no proxy assigned to your account. '
+        'Opening it will use your direct internet connection, '
+        'so Facebook/TikTok will see your real IP address.\n\n'
+        'Open anyway?',
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(false),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(true),
+          child: const Text('Open anyway'),
+        ),
+      ],
+    ),
+  );
+  return result ?? false;
+}
+
+/// Sign-in gate for the Pro build: nothing (profiles or tabs) is shown
+/// until a valid dashboard session exists and the fixed profile set +
+/// pair proxy have been applied for the active profile.
+class ProGate extends ConsumerStatefulWidget {
+  final Widget child;
+  const ProGate({required this.child, super.key});
+
+  @override
+  ConsumerState<ProGate> createState() => _ProGateState();
+}
+
+class _ProGateState extends ConsumerState<ProGate> {
+  String? _setupKey;
+  Future<void>? _setup;
+
+  Future<void> _runSetup(ProSession session) async {
+    await ensureProProfiles(ref);
+    await applyProProxyForActiveProfile(ref, session);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!appVariant.isPro) return widget.child;
+
+    final auth = ref.watch(proAuthProvider);
+    return auth.when(
+      loading: () => const _ProSplash(message: 'Checking your account…'),
+      error: (_, _) => _ProSignInScreen(
+        initialMessage: 'Something went wrong. Please sign in again.',
+      ),
+      data: (state) {
+        final session = state.session;
+        if (session == null) {
+          _setupKey = null;
+          _setup = null;
+          return _ProSignInScreen(initialMessage: state.message);
+        }
+
+        final key =
+            '${session.username}|${session.expires}|'
+            '${session.proxies.map((p) => '${p.host}:${p.port}').join(',')}';
+        if (_setupKey != key) {
+          _setupKey = key;
+          _setup = _runSetup(session);
+        }
+
+        return FutureBuilder<void>(
+          future: _setup,
+          builder: (context, snapshot) {
+            if (snapshot.connectionState != ConnectionState.done) {
+              return const _ProSplash(message: 'Setting up your profiles…');
+            }
+            if (snapshot.hasError) {
+              logger.w('Pro setup failed', error: snapshot.error);
+              return _ProSplash(
+                message:
+                    'Could not set up profiles/proxy. '
+                    'Please restart the app.',
+                action: FilledButton(
+                  onPressed: () => setState(() {
+                    _setup = _runSetup(session);
+                  }),
+                  child: const Text('Try again'),
+                ),
+              );
+            }
+            return widget.child;
+          },
+        );
+      },
+    );
+  }
+}
+
+class _ProSplash extends StatelessWidget {
+  final String message;
+  final Widget? action;
+  const _ProSplash({required this.message, this.action});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: SafeArea(
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(32),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Image.asset('assets/icon/icon.png', width: 72, height: 72),
+                const SizedBox(height: 20),
+                const CircularProgressIndicator(),
+                const SizedBox(height: 16),
+                Text(message, textAlign: TextAlign.center),
+                if (action != null) ...[
+                  const SizedBox(height: 16),
+                  action!,
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ProSignInScreen extends ConsumerStatefulWidget {
+  final String? initialMessage;
+  const _ProSignInScreen({this.initialMessage});
+
+  @override
+  ConsumerState<_ProSignInScreen> createState() => _ProSignInScreenState();
+}
+
+class _ProSignInScreenState extends ConsumerState<_ProSignInScreen> {
+  final _username = TextEditingController();
+  final _password = TextEditingController();
+  bool _busy = false;
+  bool _obscure = true;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _error = widget.initialMessage;
+  }
+
+  @override
+  void dispose() {
+    _username.dispose();
+    _password.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    final username = _username.text.trim();
+    if (username.isEmpty || _password.text.isEmpty) {
+      setState(() => _error = 'Enter your username and password.');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await ref
+          .read(proAuthProvider.notifier)
+          .login(username, _password.text);
+    } on ProLoginException catch (e) {
+      if (mounted) setState(() => _error = e.message);
+    } catch (_) {
+      if (mounted) {
+        setState(() => _error = 'Sign-in failed. Please try again.');
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Scaffold(
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Center(
+                  child: Image.asset(
+                    'assets/icon/icon.png',
+                    width: 80,
+                    height: 80,
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Text(
+                  'Social Clone Pro',
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.headlineMedium?.copyWith(
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  '5 Facebook + 5 TikTok profiles',
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 32),
+                TextField(
+                  controller: _username,
+                  enabled: !_busy,
+                  autocorrect: false,
+                  textInputAction: TextInputAction.next,
+                  decoration: const InputDecoration(
+                    labelText: 'Username',
+                    prefixIcon: Icon(Icons.person),
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                TextField(
+                  controller: _password,
+                  enabled: !_busy,
+                  obscureText: _obscure,
+                  textInputAction: TextInputAction.done,
+                  onSubmitted: (_) => _submit(),
+                  decoration: InputDecoration(
+                    labelText: 'Password',
+                    prefixIcon: const Icon(Icons.lock),
+                    border: const OutlineInputBorder(),
+                    suffixIcon: IconButton(
+                      icon: Icon(
+                        _obscure ? Icons.visibility : Icons.visibility_off,
+                      ),
+                      onPressed: () => setState(() => _obscure = !_obscure),
+                    ),
+                  ),
+                ),
+                if (_error != null) ...[
+                  const SizedBox(height: 16),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: theme.colorScheme.errorContainer,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.error_outline,
+                          color: theme.colorScheme.onErrorContainer,
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            _error!,
+                            style: TextStyle(
+                              color: theme.colorScheme.onErrorContainer,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 24),
+                SizedBox(
+                  height: 56,
+                  child: FilledButton(
+                    onPressed: _busy ? null : _submit,
+                    child: _busy
+                        ? const SizedBox(
+                            width: 24,
+                            height: 24,
+                            child: CircularProgressIndicator(strokeWidth: 3),
+                          )
+                        : const Text(
+                            'Sign In',
+                            style: TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                  ),
+                ),
+                const SizedBox(height: 24),
+                Text(
+                  'Powered by SadSha',
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

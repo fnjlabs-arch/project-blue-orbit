@@ -21,6 +21,7 @@ import '../../geckoview/domain/repositories/tab.dart';
 import '../../geckoview/features/tabs/data/entities/tab_mode.dart';
 import '../../license/domain/license_code.dart';
 import '../../license/domain/license_repository.dart';
+import '../../pro_account/pro_account.dart';
 import '../../user/domain/presentation/utils/profile_switch_handler.dart';
 import '../../user/domain/repositories/profile.dart';
 import '../domain/allowlist.dart';
@@ -48,6 +49,24 @@ class SocialCloneHome extends HookConsumerWidget {
 /// Level 1: the profiles list — the biggest, clearest thing in the app.
 class _ProfilesList extends HookConsumerWidget {
   const _ProfilesList();
+
+  /// Proxy status line for a Pro profile card; null outside Pro.
+  ({String text, bool warning})? _proxyBadge(
+    ProSession? session,
+    String profileName,
+  ) {
+    if (!appVariant.isPro || session == null) return null;
+    final pair = proPairIndex(profileName);
+    if (pair == null) return null;
+    final proxy = session.proxyForPair(pair);
+    if (proxy == null) {
+      return (text: 'No proxy assigned', warning: true);
+    }
+    return (
+      text: 'Proxy $pair · ${proxy.displayLabel} (${proxy.protocol})',
+      warning: false,
+    );
+  }
 
   Future<void> _addProfile(BuildContext context, WidgetRef ref) async {
     final repository = ref.read(profileRepositoryProvider.notifier);
@@ -175,6 +194,9 @@ class _ProfilesList extends HookConsumerWidget {
         ref.watch(licenseRepositoryProvider).value?.tier.maxProfiles ??
         LicenseTier.ten.maxProfiles;
     final activeProfile = filesystem.selectedProfile;
+    final proSession = appVariant.isPro
+        ? ref.watch(proAuthProvider).value?.session
+        : null;
 
     return Scaffold(
       body: SafeArea(
@@ -200,6 +222,37 @@ class _ProfilesList extends HookConsumerWidget {
                       color: theme.colorScheme.onSurfaceVariant,
                     ),
                   ),
+                  if (proSession != null) ...[
+                    const SizedBox(height: 8),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(
+                          Icons.verified_user,
+                          size: 18,
+                          color: theme.colorScheme.primary,
+                        ),
+                        const SizedBox(width: 6),
+                        Flexible(
+                          child: Text(
+                            '${proSession.username} · expires '
+                            '${proSession.expires}'
+                            '${proSession.offline ? ' · offline' : ''}',
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        TextButton.icon(
+                          onPressed: () => ref
+                              .read(proAuthProvider.notifier)
+                              .logout(ref),
+                          icon: const Icon(Icons.logout, size: 18),
+                          label: const Text('Logout'),
+                        ),
+                      ],
+                    ),
+                  ],
                   profiles.maybeWhen(
                       data: (list) => Padding(
                         padding: const EdgeInsets.only(top: 4),
@@ -217,16 +270,42 @@ class _ProfilesList extends HookConsumerWidget {
             ),
             Expanded(
               child: profiles.when(
-                data: (list) => ListView(
+                data: (list) {
+                  // Pro: fixed order Facebook 1-5, then TikTok 1-5.
+                  final ordered = appVariant.isPro
+                      ? [
+                          for (final name in proProfileNames)
+                            ...list.where((p) => p.name == name),
+                          ...list.where(
+                            (p) => !proProfileNames.contains(p.name),
+                          ),
+                        ]
+                      : list;
+                  return ListView(
                   padding: const EdgeInsets.fromLTRB(24, 12, 24, 16),
                   children: [
-                    for (final profile in list)
+                    for (final profile in ordered)
                       _ProfileCard(
                         profile: profile,
                         isActive: profile.uuidValue == activeProfile,
-                        onRename: () =>
-                            _renameProfile(context, ref, profile),
-                        onTap: () {
+                        // Pro profile names carry the platform + proxy
+                        // pair, so renaming is disabled there.
+                        onRename: appVariant.isPro
+                            ? null
+                            : () => _renameProfile(context, ref, profile),
+                        proxyBadge: _proxyBadge(proSession, profile.name),
+                        onTap: () async {
+                          final pair = proPairIndex(profile.name);
+                          if (appVariant.isPro &&
+                              proSession != null &&
+                              pair != null &&
+                              proSession.proxyForPair(pair) == null) {
+                            final open = await confirmOpenWithoutProxy(
+                              context,
+                              profile.name,
+                            );
+                            if (!open || !context.mounted) return;
+                          }
                           if (profile.uuidValue == activeProfile) {
                             ref
                                 .read(kioskHomeLevelProvider.notifier)
@@ -236,23 +315,25 @@ class _ProfilesList extends HookConsumerWidget {
                           }
                         },
                       ),
-                    const SizedBox(height: 8),
-                    SizedBox(
-                      height: 64,
-                      child: FilledButton.icon(
-                        onPressed: () => _addProfile(context, ref),
-                        icon: const Icon(Icons.add, size: 28),
-                        label: const Text(
-                          'Add Profile',
-                          style: TextStyle(
-                            fontSize: 20,
-                            fontWeight: FontWeight.bold,
+                    if (!appVariant.isPro) const SizedBox(height: 8),
+                    if (!appVariant.isPro)
+                      SizedBox(
+                        height: 64,
+                        child: FilledButton.icon(
+                          onPressed: () => _addProfile(context, ref),
+                          icon: const Icon(Icons.add, size: 28),
+                          label: const Text(
+                            'Add Profile',
+                            style: TextStyle(
+                              fontSize: 20,
+                              fontWeight: FontWeight.bold,
+                            ),
                           ),
                         ),
                       ),
-                    ),
                   ],
-                ),
+                  );
+                },
                 loading: () =>
                     const Center(child: CircularProgressIndicator()),
                 error: (_, _) => Center(
@@ -285,13 +366,15 @@ class _ProfileCard extends StatelessWidget {
   final Profile profile;
   final bool isActive;
   final VoidCallback onTap;
-  final VoidCallback onRename;
+  final VoidCallback? onRename;
+  final ({String text, bool warning})? proxyBadge;
 
   const _ProfileCard({
     required this.profile,
     required this.isActive,
     required this.onTap,
     required this.onRename,
+    this.proxyBadge,
   });
 
   @override
@@ -348,14 +431,45 @@ class _ProfileCard extends StatelessWidget {
                           fontWeight: isActive ? FontWeight.w600 : null,
                         ),
                       ),
+                      if (proxyBadge != null) ...[
+                        const SizedBox(height: 4),
+                        Row(
+                          children: [
+                            Icon(
+                              proxyBadge!.warning
+                                  ? Icons.warning_amber_rounded
+                                  : Icons.vpn_lock,
+                              size: 16,
+                              color: proxyBadge!.warning
+                                  ? theme.colorScheme.error
+                                  : theme.colorScheme.primary,
+                            ),
+                            const SizedBox(width: 4),
+                            Expanded(
+                              child: Text(
+                                proxyBadge!.text,
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: proxyBadge!.warning
+                                      ? theme.colorScheme.error
+                                      : theme.colorScheme.onSurfaceVariant,
+                                  fontWeight: proxyBadge!.warning
+                                      ? FontWeight.bold
+                                      : null,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
                     ],
                   ),
                 ),
-                IconButton(
-                  onPressed: onRename,
-                  icon: const Icon(Icons.edit),
-                  tooltip: 'Rename profile',
-                ),
+                if (onRename != null)
+                  IconButton(
+                    onPressed: onRename,
+                    icon: const Icon(Icons.edit),
+                    tooltip: 'Rename profile',
+                  ),
                 Icon(
                   isActive ? Icons.check_circle : Icons.chevron_right,
                   color: isActive
@@ -431,6 +545,36 @@ class _ProfileHome extends HookConsumerWidget {
       (profile) => profile.uuidValue == filesystem.selectedProfile,
     );
 
+    // Pro: a Facebook profile shows only Facebook, a TikTok profile
+    // only TikTok, and the pair's proxy status sits under the name.
+    final proSession = appVariant.isPro
+        ? ref.watch(proAuthProvider).value?.session
+        : null;
+    final pair = active == null ? null : proPairIndex(active.name);
+    final pairProxy = (proSession != null && pair != null)
+        ? proSession.proxyForPair(pair)
+        : null;
+    final showTikTok = appVariant.isPro && active != null
+        ? proIsTikTok(active.name)
+        : appVariant.showsTikTok;
+    final showFacebook = appVariant.isPro && active != null
+        ? !proIsTikTok(active.name)
+        : appVariant.showsFacebook;
+
+    Future<void> openGuarded(
+      String homeUrl,
+      bool Function(String host) siteMatches,
+    ) async {
+      if (appVariant.isPro && proSession != null && pairProxy == null) {
+        final open = await confirmOpenWithoutProxy(
+          context,
+          active?.name ?? 'This profile',
+        );
+        if (!open) return;
+      }
+      await _open(ref, homeUrl: homeUrl, siteMatches: siteMatches);
+    }
+
     return Scaffold(
       body: SafeArea(
         child: ListView(
@@ -466,8 +610,42 @@ class _ProfileHome extends HookConsumerWidget {
                 color: theme.colorScheme.onSurfaceVariant,
               ),
             ),
+            if (appVariant.isPro && proSession != null) ...[
+              const SizedBox(height: 12),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(
+                    pairProxy == null
+                        ? Icons.warning_amber_rounded
+                        : Icons.vpn_lock,
+                    size: 18,
+                    color: pairProxy == null
+                        ? theme.colorScheme.error
+                        : theme.colorScheme.primary,
+                  ),
+                  const SizedBox(width: 6),
+                  Flexible(
+                    child: Text(
+                      pairProxy == null
+                          ? 'No proxy assigned — direct connection'
+                          : 'Proxy $pair · ${pairProxy.displayLabel} '
+                                '(${pairProxy.protocol})',
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        color: pairProxy == null
+                            ? theme.colorScheme.error
+                            : theme.colorScheme.onSurfaceVariant,
+                        fontWeight: pairProxy == null
+                            ? FontWeight.bold
+                            : null,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
             const SizedBox(height: 36),
-            if (appVariant.showsTikTok)
+            if (showTikTok)
               _AppButton(
               label: 'TikTok',
               // TikTok brand-ish: near-black with cyan accent
@@ -475,26 +653,23 @@ class _ProfileHome extends HookConsumerWidget {
               foreground: Colors.white,
               accent: const Color(0xFF25F4EE),
               leading: const TikTokMark(size: 28),
-              onTap: () => _open(
-                ref,
-                homeUrl: tiktokHomeUrl,
-                siteMatches: (host) =>
+              onTap: () => openGuarded(
+                tiktokHomeUrl,
+                (host) =>
                     host == 'tiktok.com' || host.endsWith('.tiktok.com'),
               ),
             ),
-            if (appVariant.showsTikTok && appVariant.showsFacebook)
-              const SizedBox(height: 16),
-            if (appVariant.showsFacebook)
+            if (showTikTok && showFacebook) const SizedBox(height: 16),
+            if (showFacebook)
               _AppButton(
               label: 'Facebook',
               background: facebookBrandColor,
               foreground: Colors.white,
               accent: Colors.white,
               leading: const FacebookBadge(size: 36),
-              onTap: () => _open(
-                ref,
-                homeUrl: facebookHomeUrl,
-                siteMatches: (host) =>
+              onTap: () => openGuarded(
+                facebookHomeUrl,
+                (host) =>
                     host == 'facebook.com' || host.endsWith('.facebook.com'),
               ),
             ),

@@ -98,6 +98,19 @@ android {
             manifestPlaceholders = [appName: "Social Clone Facebook", enableImpeller: "false"]
             signingConfig = signingConfigs.debug
         }
+        // Social Clone Pro (Qasim, 27 Dec 2026): ONE combined app,
+        // 5 Facebook + 5 TikTok profiles, proxy-dashboard sign-in,
+        // pair i through proxy i. Built with
+        // --dart-define=APP_VARIANT=pro (see app_variant.dart).
+        // Separate applicationId (.pro) so it installs beside the
+        // free split apps without touching their data; same debug
+        // signing as the split apps; icon falls back to main res.
+        pro {
+            dimension "track"
+            applicationIdSuffix ".pro"
+            manifestPlaceholders = [appName: "Social Clone Pro", enableImpeller: "false"]
+            signingConfig = signingConfigs.debug
+        }
         alphaImpeller {
             dimension "track"
             applicationIdSuffix ".alpha"
